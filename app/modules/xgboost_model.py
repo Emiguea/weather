@@ -5,6 +5,7 @@ import pandas as pd
 from datetime import datetime, timedelta
 import xgboost as xgb
 from sklearn.preprocessing import StandardScaler
+from sklearn.model_selection import TimeSeriesSplit
 from sklearn.metrics import mean_squared_error, r2_score
 
 
@@ -47,6 +48,10 @@ class XGBoostModel:
         return df
     
     def _prepare_features(self, df, target_column):
+        df = df.copy()
+        df['date'] = pd.to_datetime(df['date'])
+        df = df.sort_values('date').reset_index(drop=True)
+        
         df = self._create_time_features(df)
         df = self._create_lag_features(df, target_column)
         
@@ -76,59 +81,162 @@ class XGBoostModel:
         
         self.feature_columns = [col for col in feature_columns if col in df.columns]
         
-        X = df[self.feature_columns]
-        y = df[target_column]
+        X = df[self.feature_columns].reset_index(drop=True)
+        y = df[target_column].reset_index(drop=True)
         
         return X, y, df
     
-    def train(self, df, target='temperature'):
+    def _train_with_time_series_cv(self, X, y, n_splits=5):
+        tscv = TimeSeriesSplit(n_splits=n_splits, gap=0)
+        
+        cv_scores = {'mse': [], 'r2': []}
+        best_model = None
+        best_mse = float('inf')
+        best_scaler = None
+        
+        fold_idx = 0
+        for train_idx, test_idx in tscv.split(X):
+            print(f"\n--- XGBoost TimeSeries CV Fold {fold_idx + 1}/{n_splits} ---")
+            print(f"Train indices: {train_idx[0]} to {train_idx[-1]} (size: {len(train_idx)})")
+            print(f"Test indices: {test_idx[0]} to {test_idx[-1]} (size: {len(test_idx)})")
+            
+            X_train_fold = X.iloc[train_idx] if hasattr(X, 'iloc') else X[train_idx]
+            X_test_fold = X.iloc[test_idx] if hasattr(X, 'iloc') else X[test_idx]
+            y_train_fold = y.iloc[train_idx] if hasattr(y, 'iloc') else y[train_idx]
+            y_test_fold = y.iloc[test_idx] if hasattr(y, 'iloc') else y[test_idx]
+            
+            fold_scaler = StandardScaler()
+            X_train_scaled = fold_scaler.fit_transform(X_train_fold)
+            X_test_scaled = fold_scaler.transform(X_test_fold)
+            
+            model = xgb.XGBRegressor(
+                n_estimators=200,
+                max_depth=6,
+                learning_rate=0.05,
+                subsample=0.8,
+                colsample_bytree=0.8,
+                min_child_weight=3,
+                gamma=0.1,
+                reg_alpha=0.1,
+                reg_lambda=1.0,
+                random_state=42,
+                n_jobs=-1
+            )
+            
+            model.fit(
+                X_train_scaled, y_train_fold,
+                eval_set=[(X_test_scaled, y_test_fold)],
+                early_stopping_rounds=30,
+                verbose=False
+            )
+            
+            y_pred = model.predict(X_test_scaled)
+            mse = mean_squared_error(y_test_fold, y_pred)
+            r2 = r2_score(y_test_fold, y_pred)
+            
+            cv_scores['mse'].append(mse)
+            cv_scores['r2'].append(r2)
+            
+            print(f"Fold {fold_idx + 1} - MSE: {mse:.4f}, R2: {r2:.4f}")
+            
+            if mse < best_mse:
+                best_mse = mse
+                best_model = model
+                best_scaler = fold_scaler
+            
+            fold_idx += 1
+        
+        if cv_scores['mse']:
+            avg_mse = np.mean(cv_scores['mse'])
+            avg_r2 = np.mean(cv_scores['r2'])
+            print(f"\n--- XGBoost CV Results ---")
+            print(f"Average MSE: {avg_mse:.4f}")
+            print(f"Average R2: {avg_r2:.4f}")
+        else:
+            avg_mse = float('nan')
+            avg_r2 = float('nan')
+        
+        return best_model, best_scaler, avg_mse, avg_r2, cv_scores
+    
+    def train(self, df, target='temperature', use_time_series_cv=True, n_splits=5):
         if df.empty:
             raise ValueError("No data provided for training")
         
         self.target = target
+        
+        df = df.copy()
+        df['date'] = pd.to_datetime(df['date'])
+        df = df.sort_values('date').reset_index(drop=True)
         
         X, y, processed_df = self._prepare_features(df, target)
         
         if X.empty or y.empty:
             raise ValueError("No valid features after preprocessing")
         
-        train_size = int(len(X) * 0.8)
-        X_train, X_test = X[:train_size], X[train_size:]
-        y_train, y_test = y[:train_size], y[train_size:]
+        if use_time_series_cv and len(X) >= 50:
+            print(f"\n{'='*60}")
+            print(f"XGBoost Training with TimeSeriesSplit (n_splits={n_splits})")
+            print(f"{'='*60}")
+            
+            self.model, self.scaler, mse, r2, cv_scores = self._train_with_time_series_cv(
+                X, y, n_splits=n_splits
+            )
+            
+            if self.model is None:
+                print("TimeSeriesCV failed, falling back to simple time-based split...")
+                use_time_series_cv = False
+        else:
+            use_time_series_cv = False
         
-        X_train_scaled = self.scaler.fit_transform(X_train)
-        X_test_scaled = self.scaler.transform(X_test)
-        
-        self.model = xgb.XGBRegressor(
-            n_estimators=200,
-            max_depth=6,
-            learning_rate=0.05,
-            subsample=0.8,
-            colsample_bytree=0.8,
-            min_child_weight=3,
-            gamma=0.1,
-            reg_alpha=0.1,
-            reg_lambda=1.0,
-            random_state=42,
-            n_jobs=-1
-        )
-        
-        self.model.fit(
-            X_train_scaled, y_train,
-            eval_set=[(X_test_scaled, y_test)],
-            early_stopping_rounds=30,
-            verbose=False
-        )
-        
-        y_pred = self.model.predict(X_test_scaled)
-        mse = mean_squared_error(y_test, y_pred)
-        r2 = r2_score(y_test, y_pred)
+        if not use_time_series_cv or self.model is None:
+            print(f"\n{'='*60}")
+            print(f"XGBoost Training with Simple Time-Based Split")
+            print(f"{'='*60}")
+            
+            train_size = int(len(X) * 0.8)
+            
+            print(f"Train samples: {train_size}, Test samples: {len(X) - train_size}")
+            print(f"Data is sorted by date, no shuffle applied")
+            
+            X_train, X_test = X[:train_size], X[train_size:]
+            y_train, y_test = y[:train_size], y[train_size:]
+            
+            X_train_scaled = self.scaler.fit_transform(X_train)
+            X_test_scaled = self.scaler.transform(X_test)
+            
+            self.model = xgb.XGBRegressor(
+                n_estimators=200,
+                max_depth=6,
+                learning_rate=0.05,
+                subsample=0.8,
+                colsample_bytree=0.8,
+                min_child_weight=3,
+                gamma=0.1,
+                reg_alpha=0.1,
+                reg_lambda=1.0,
+                random_state=42,
+                n_jobs=-1
+            )
+            
+            self.model.fit(
+                X_train_scaled, y_train,
+                eval_set=[(X_test_scaled, y_test)],
+                early_stopping_rounds=30,
+                verbose=False
+            )
+            
+            y_pred = self.model.predict(X_test_scaled)
+            mse = mean_squared_error(y_test, y_pred)
+            r2 = r2_score(y_test, y_pred)
         
         self.last_features = processed_df[self.feature_columns].tail(14)
         
-        print(f"XGBoost Model training completed. MSE: {mse:.4f}, R2: {r2:.4f}")
+        print(f"\n{'='*60}")
+        print(f"XGBoost Model training completed.")
+        print(f"Final MSE: {mse:.4f}, R2: {r2:.4f}")
+        print(f"{'='*60}")
         
-        return {'mse': mse, 'r2': r2}
+        return {'mse': float(mse), 'r2': float(r2)}
     
     def predict(self, days=7):
         if self.model is None:

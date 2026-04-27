@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 from datetime import datetime, timedelta
 from sklearn.preprocessing import MinMaxScaler
+from sklearn.model_selection import TimeSeriesSplit
 from sklearn.metrics import mean_squared_error, r2_score
 import warnings
 warnings.filterwarnings('ignore')
@@ -127,7 +128,117 @@ class LSTMModel:
         
         return model
     
-    def train(self, df, target='temperature', epochs=100, batch_size=32):
+    def _split_data_time_series(self, df, test_size=0.2):
+        df_sorted = df.sort_values('date').reset_index(drop=True)
+        
+        train_size = int(len(df_sorted) * (1 - test_size))
+        
+        train_df = df_sorted.iloc[:train_size].reset_index(drop=True)
+        test_df = df_sorted.iloc[train_size:].reset_index(drop=True)
+        
+        print(f"Time Series Split: Train={len(train_df)}, Test={len(test_df)}")
+        print(f"Train date range: {train_df['date'].min()} to {train_df['date'].max()}")
+        print(f"Test date range: {test_df['date'].min()} to {test_df['date'].max()}")
+        
+        return train_df, test_df
+    
+    def _train_with_time_series_cv(self, X, y, n_splits=5, epochs=100, batch_size=32):
+        tscv = TimeSeriesSplit(n_splits=n_splits, gap=0)
+        
+        cv_scores = {'mse': [], 'r2': []}
+        best_model = None
+        best_mse = float('inf')
+        
+        fold_idx = 0
+        for train_idx, test_idx in tscv.split(X):
+            print(f"\n--- TimeSeries CV Fold {fold_idx + 1}/{n_splits} ---")
+            print(f"Train indices: {train_idx[0]} to {train_idx[-1]} (size: {len(train_idx)})")
+            print(f"Test indices: {test_idx[0]} to {test_idx[-1]} (size: {len(test_idx)})")
+            
+            X_train_fold, X_test_fold = X[train_idx], X[test_idx]
+            y_train_fold, y_test_fold = y[train_idx], y[test_idx]
+            
+            fold_scaler = MinMaxScaler(feature_range=(0, 1))
+            fold_target_scaler = MinMaxScaler(feature_range=(0, 1))
+            
+            X_train_scaled = fold_scaler.fit_transform(X_train_fold)
+            X_test_scaled = fold_scaler.transform(X_test_fold)
+            
+            y_train_scaled = fold_target_scaler.fit_transform(y_train_fold)
+            y_test_scaled = fold_target_scaler.transform(y_test_fold)
+            
+            X_train_seq, y_train_seq = self._create_sequences(
+                X_train_scaled, y_train_scaled, self.sequence_length
+            )
+            X_test_seq, y_test_seq = self._create_sequences(
+                X_test_scaled, y_test_scaled, self.sequence_length
+            )
+            
+            if len(X_train_seq) == 0 or len(X_test_seq) == 0:
+                print(f"Skipping fold {fold_idx + 1}: insufficient sequence data")
+                fold_idx += 1
+                continue
+            
+            model = self._build_model((self.sequence_length, X_train_seq.shape[2]))
+            
+            early_stopping = EarlyStopping(
+                monitor='val_loss',
+                patience=15,
+                restore_best_weights=True,
+                verbose=0
+            )
+            
+            reduce_lr = ReduceLROnPlateau(
+                monitor='val_loss',
+                factor=0.5,
+                patience=10,
+                min_lr=0.0001,
+                verbose=0
+            )
+            
+            history = model.fit(
+                X_train_seq, y_train_seq,
+                epochs=epochs,
+                batch_size=batch_size,
+                validation_data=(X_test_seq, y_test_seq),
+                callbacks=[early_stopping, reduce_lr],
+                verbose=0
+            )
+            
+            y_pred_scaled = model.predict(X_test_seq, verbose=0)
+            y_pred = fold_target_scaler.inverse_transform(y_pred_scaled)
+            y_test_original = fold_target_scaler.inverse_transform(y_test_seq)
+            
+            mse = mean_squared_error(y_test_original, y_pred)
+            r2 = r2_score(y_test_original, y_pred)
+            
+            cv_scores['mse'].append(mse)
+            cv_scores['r2'].append(r2)
+            
+            print(f"Fold {fold_idx + 1} - MSE: {mse:.4f}, R2: {r2:.4f}")
+            
+            if mse < best_mse:
+                best_mse = mse
+                best_model = model
+                self.scaler = fold_scaler
+                self.target_scaler = fold_target_scaler
+            
+            fold_idx += 1
+        
+        if cv_scores['mse']:
+            avg_mse = np.mean(cv_scores['mse'])
+            avg_r2 = np.mean(cv_scores['r2'])
+            print(f"\n--- CV Results ---")
+            print(f"Average MSE: {avg_mse:.4f}")
+            print(f"Average R2: {avg_r2:.4f}")
+        else:
+            avg_mse = float('nan')
+            avg_r2 = float('nan')
+        
+        return best_model, avg_mse, avg_r2, cv_scores
+    
+    def train(self, df, target='temperature', epochs=100, batch_size=32, 
+              use_time_series_cv=True, n_splits=5):
         if not TF_AVAILABLE:
             raise ImportError("TensorFlow is not installed. Please install tensorflow to use LSTM model.")
         
@@ -136,56 +247,107 @@ class LSTMModel:
         
         self.target = target
         
+        df = df.copy()
+        df['date'] = pd.to_datetime(df['date'])
+        df = df.sort_values('date').reset_index(drop=True)
+        
         X, y, processed_df = self._prepare_features(df, target)
         
         if len(X) < self.sequence_length + 10:
             raise ValueError(f"Not enough data for LSTM training. Need at least {self.sequence_length + 10} data points.")
         
-        X_scaled = self.scaler.fit_transform(X)
-        y_scaled = self.target_scaler.fit_transform(y)
+        if use_time_series_cv and len(X) >= self.sequence_length * 3:
+            print(f"\n{'='*60}")
+            print(f"LSTM Training with TimeSeriesSplit (n_splits={n_splits})")
+            print(f"{'='*60}")
+            
+            self.model, mse, r2, cv_scores = self._train_with_time_series_cv(
+                X, y, n_splits=n_splits, epochs=epochs, batch_size=batch_size
+            )
+            
+            if self.model is None:
+                print("TimeSeriesCV failed, falling back to simple time-based split...")
+                use_time_series_cv = False
+        else:
+            use_time_series_cv = False
         
-        X_seq, y_seq = self._create_sequences(X_scaled, y_scaled, self.sequence_length)
+        if not use_time_series_cv or self.model is None:
+            print(f"\n{'='*60}")
+            print(f"LSTM Training with Simple Time-Based Split")
+            print(f"{'='*60}")
+            
+            train_df, test_df = self._split_data_time_series(df, test_size=0.2)
+            
+            X_train, y_train, _ = self._prepare_features(train_df, target)
+            X_test, y_test, _ = self._prepare_features(test_df, target)
+            
+            if len(X_train) < self.sequence_length + 5:
+                raise ValueError("Not enough training data after split")
+            
+            X_train_scaled = self.scaler.fit_transform(X_train)
+            X_test_scaled = self.scaler.transform(X_test)
+            
+            y_train_scaled = self.target_scaler.fit_transform(y_train)
+            y_test_scaled = self.target_scaler.transform(y_test)
+            
+            X_train_seq, y_train_seq = self._create_sequences(
+                X_train_scaled, y_train_scaled, self.sequence_length
+            )
+            X_test_seq, y_test_seq = self._create_sequences(
+                X_test_scaled, y_test_scaled, self.sequence_length
+            )
+            
+            if len(X_train_seq) == 0:
+                raise ValueError("No training sequences created")
+            
+            if len(X_test_seq) == 0:
+                print("Warning: No test sequences, using part of training data for validation")
+                val_size = int(len(X_train_seq) * 0.1)
+                X_test_seq = X_train_seq[-val_size:]
+                y_test_seq = y_train_seq[-val_size:]
+                X_train_seq = X_train_seq[:-val_size]
+                y_train_seq = y_train_seq[:-val_size]
+            
+            self.model = self._build_model((self.sequence_length, X_train_seq.shape[2]))
+            
+            early_stopping = EarlyStopping(
+                monitor='val_loss',
+                patience=15,
+                restore_best_weights=True,
+                verbose=0
+            )
+            
+            reduce_lr = ReduceLROnPlateau(
+                monitor='val_loss',
+                factor=0.5,
+                patience=10,
+                min_lr=0.0001,
+                verbose=0
+            )
+            
+            history = self.model.fit(
+                X_train_seq, y_train_seq,
+                epochs=epochs,
+                batch_size=batch_size,
+                validation_data=(X_test_seq, y_test_seq),
+                callbacks=[early_stopping, reduce_lr],
+                verbose=0
+            )
+            
+            y_pred_scaled = self.model.predict(X_test_seq, verbose=0)
+            y_pred = self.target_scaler.inverse_transform(y_pred_scaled)
+            y_test_original = self.target_scaler.inverse_transform(y_test_seq)
+            
+            mse = mean_squared_error(y_test_original, y_pred)
+            r2 = r2_score(y_test_original, y_pred)
         
-        train_size = int(len(X_seq) * 0.8)
-        X_train, X_test = X_seq[:train_size], X_seq[train_size:]
-        y_train, y_test = y_seq[:train_size], y_seq[train_size:]
+        X_full_scaled = self.scaler.transform(X)
+        self.last_sequence = X_full_scaled[-self.sequence_length:]
         
-        self.model = self._build_model((self.sequence_length, X_train.shape[2]))
-        
-        early_stopping = EarlyStopping(
-            monitor='val_loss',
-            patience=15,
-            restore_best_weights=True,
-            verbose=0
-        )
-        
-        reduce_lr = ReduceLROnPlateau(
-            monitor='val_loss',
-            factor=0.5,
-            patience=10,
-            min_lr=0.0001,
-            verbose=0
-        )
-        
-        history = self.model.fit(
-            X_train, y_train,
-            epochs=epochs,
-            batch_size=batch_size,
-            validation_data=(X_test, y_test),
-            callbacks=[early_stopping, reduce_lr],
-            verbose=0
-        )
-        
-        y_pred_scaled = self.model.predict(X_test, verbose=0)
-        y_pred = self.target_scaler.inverse_transform(y_pred_scaled)
-        y_test_original = self.target_scaler.inverse_transform(y_test)
-        
-        mse = mean_squared_error(y_test_original, y_pred)
-        r2 = r2_score(y_test_original, y_pred)
-        
-        self.last_sequence = X_scaled[-self.sequence_length:]
-        
-        print(f"LSTM Model training completed. MSE: {mse:.4f}, R2: {r2:.4f}")
+        print(f"\n{'='*60}")
+        print(f"LSTM Model training completed.")
+        print(f"Final MSE: {mse:.4f}, R2: {r2:.4f}")
+        print(f"{'='*60}")
         
         return {'mse': float(mse), 'r2': float(r2)}
     

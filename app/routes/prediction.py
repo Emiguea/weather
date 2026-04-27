@@ -69,12 +69,23 @@ def train_model():
         
         model = _get_model_by_type(model_type, current_app.config)
         
+        use_time_series_cv = data.get('use_time_series_cv', True)
+        
         if model_type == 'stacking_ensemble':
             training_result = model.train(historical_data, target, n_splits=n_splits)
         elif model_type == 'lstm':
             epochs = data.get('epochs', 100)
             batch_size = data.get('batch_size', 32)
-            training_result = model.train(historical_data, target, epochs=epochs, batch_size=batch_size)
+            training_result = model.train(
+                historical_data, target, 
+                epochs=epochs, batch_size=batch_size,
+                use_time_series_cv=use_time_series_cv, n_splits=n_splits
+            )
+        elif model_type == 'xgboost':
+            training_result = model.train(
+                historical_data, target,
+                use_time_series_cv=use_time_series_cv, n_splits=n_splits
+            )
         elif model_type == 'sarima':
             auto_select = data.get('auto_select', True)
             training_result = model.train(historical_data, target, auto_select=auto_select)

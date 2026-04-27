@@ -45,6 +45,10 @@ class PredictionModel:
         return df
     
     def _prepare_features(self, df, target_column):
+        df = df.copy()
+        df['date'] = pd.to_datetime(df['date'])
+        df = df.sort_values('date').reset_index(drop=True)
+        
         df = self._create_time_features(df)
         df = self._create_lag_features(df, target_column)
         
@@ -67,8 +71,8 @@ class PredictionModel:
         
         self.feature_columns = [col for col in feature_columns if col in df.columns]
         
-        X = df[self.feature_columns]
-        y = df[target_column]
+        X = df[self.feature_columns].reset_index(drop=True)
+        y = df[target_column].reset_index(drop=True)
         
         return X, y, df
     
