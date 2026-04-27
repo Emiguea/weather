@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>基于大数据的天气数据预测系统</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>🌤️ 基于大数据的天气数据预测系统</h1>
+            <nav>
+                <ul>
+                    <li><a href="#" class="nav-link active" data-section="data">数据导入</a></li>
+                    <li><a href="#" class="nav-link" data-section="visualization">数据可视化</a></li>
+                    <li><a href="#" class="nav-link" data-section="prediction">天气预测</a></li>
+                    <li><a href="#" class="nav-link" data-section="evaluation">误差评估</a></li>
+                </ul>
+            </nav>
+        </header>
+
+        <main>
+            <section id="data-section" class="section active">
+                <h2>📊 历史气象数据导入</h2>
+                <div class="card">
+                    <h3>上传数据文件</h3>
+                    <form id="upload-form" enctype="multipart/form-data">
+                        <div class="form-group">
+                            <label for="data-file">选择数据文件 (CSV, TXT, JSON, Parquet)</label>
+                            <input type="file" id="data-file" name="file" accept=".csv,.txt,.json,.parquet" required>
+                        </div>
+                        <div class="form-group">
+                            <label for="table-name">表名</label>
+                            <input type="text" id="table-name" name="table_name" value="weather_data" required>
+                        </div>
+                        <button type="submit" class="btn btn-primary">导入数据</button>
+                    </form>
+                    <div id="upload-result"></div>
+                </div>
+
+                <div class="card">
+                    <h3>数据表列表</h3>
+                    <button id="refresh-tables" class="btn btn-secondary">刷新列表</button>
+                    <div id="tables-list"></div>
+                </div>
+
+                <div class="card">
+                    <h3>数据预览</h3>
+                    <div class="form-group">
+                        <label for="preview-table">选择表</label>
+                        <select id="preview-table">
+                            <option value="weather_data">weather_data</option>
+                        </select>
+                        <label for="preview-limit">显示行数</label>
+                        <input type="number" id="preview-limit" value="10" min="1" max="100">
+                        <button id="preview-data" class="btn btn-secondary">预览数据</button>
+                    </div>
+                    <div id="preview-result"></div>
+                </div>
+
+                <div class="card">
+                    <h3>数据统计</h3>
+                    <div class="form-group">
+                        <label for="stats-table">选择表</label>
+                        <select id="stats-table">
+                            <option value="weather_data">weather_data</option>
+                        </select>
+                        <button id="get-stats" class="btn btn-secondary">获取统计</button>
+                    </div>
+                    <div id="stats-result"></div>
+                </div>
+            </section>
+
+            <section id="visualization-section" class="section">
+                <h2>📈 多维度数据可视化</h2>
+                
+                <div class="card">
+                    <h3>温度趋势图</h3>
+                    <div class="form-group">
+                        <label for="temp-table">数据表</label>
+                        <select id="temp-table">
+                            <option value="weather_data">weather_data</option>
+                        </select>
+                        <label for="temp-city">城市 (可选)</label>
+                        <input type="text" id="temp-city" placeholder="输入城市名称">
+                        <label for="temp-start">开始日期</label>
+                        <input type="date" id="temp-start">
+                        <label for="temp-end">结束日期</label>
+                        <input type="date" id="temp-end">
+                        <button id="show-temp-chart" class="btn btn-primary">显示图表</button>
+                    </div>
+                    <div class="chart-container">
+                        <canvas id="temperature-chart"></canvas>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <h3>降水量趋势图</h3>
+                    <div class="form-group">
+                        <label for="precip-table">数据表</label>
+                        <select id="precip-table">
+                            <option value="weather_data">weather_data</option>
+                        </select>
+                        <label for="precip-city">城市 (可选)</label>
+                        <input type="text" id="precip-city" placeholder="输入城市名称">
+                        <label for="precip-start">开始日期</label>
+                        <input type="date" id="precip-start">
+                        <label for="precip-end">结束日期</label>
+                        <input type="date" id="precip-end">
+                        <button id="show-precip-chart" class="btn btn-primary">显示图表</button>
+                    </div>
+                    <div class="chart-container">
+                        <canvas id="precipitation-chart"></canvas>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <h3>月度平均数据</h3>
+                    <div class="form-group">
+                        <label for="monthly-table">数据表</label>
+                        <select id="monthly-table">
+                            <option value="weather_data">weather_data</option>
+                        </select>
+                        <label for="monthly-year">年份</label>
+                        <input type="number" id="monthly-year" value="2024" min="2000" max="2030">
+                        <button id="show-monthly-chart" class="btn btn-primary">显示图表</button>
+                    </div>
+                    <div class="chart-container">
+                        <canvas id="monthly-chart"></canvas>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <h3>城市对比分析</h3>
+                    <div class="form-group">
+                        <label for="compare-table">数据表</label>
+                        <select id="compare-table">
+                            <option value="weather_data">weather_data</option>
+                        </select>
+                        <label for="compare-cities">城市 (逗号分隔)</label>
+                        <input type="text" id="compare-cities" placeholder="北京,上海,广州">
+                        <label for="compare-metric">对比指标</label>
+                        <select id="compare-metric">
+                            <option value="temperature">温度</option>
+                            <option value="precipitation">降水量</option>
+                            <option value="humidity">湿度</option>
+                            <option value="pressure">气压</option>
+                        </select>
+                        <button id="show-compare-chart" class="btn btn-primary">显示图表</button>
+                    </div>
+                    <div class="chart-container">
+                        <canvas id="comparison-chart"></canvas>
+                    </div>
+                </div>
+            </section>
+
+            <section id="prediction-section" class="section">
+                <h2>🔮 短期天气趋势预测</h2>
+                
+                <div class="card">
+                    <h3>训练预测模型</h3>
+                    <div class="form-group">
+                        <label for="train-table">数据表</label>
+                        <select id="train-table">
+                            <option value="weather_data">weather_data</option>
+                        </select>
+                        <label for="train-city">城市</label>
+                        <input type="text" id="train-city" placeholder="输入城市名称" required>
+                        <label for="train-target">预测目标</label>
+                        <select id="train-target">
+                            <option value="temperature">温度</option>
+                            <option value="precipitation">降水量</option>
+                        </select>
+                        <label for="train-model">模型类型</label>
+                        <select id="train-model">
+                            <option value="random_forest">随机森林</option>
+                            <option value="linear_regression">线性回归</option>
+                            <option value="ridge">Ridge回归</option>
+                            <option value="svr">支持向量回归</option>
+                        </select>
+                        <button id="train-model-btn" class="btn btn-primary">开始训练</button>
+                    </div>
+                    <div id="train-result"></div>
+                </div>
+
+                <div class="card">
+                    <h3>可用模型列表</h3>
+                    <button id="refresh-models" class="btn btn-secondary">刷新模型列表</button>
+                    <div id="models-list"></div>
+                </div>
+
+                <div class="card">
+                    <h3>天气预测</h3>
+                    <div class="form-group">
+                        <label for="predict-city">城市</label>
+                        <input type="text" id="predict-city" placeholder="输入城市名称" required>
+                        <label for="predict-target">预测目标</label>
+                        <select id="predict-target">
+                            <option value="temperature">温度</option>
+                            <option value="precipitation">降水量</option>
+                        </select>
+                        <label for="predict-days">预测天数</label>
+                        <input type="number" id="predict-days" value="7" min="1" max="30">
+                        <button id="predict-btn" class="btn btn-primary">开始预测</button>
+                    </div>
+                    <div id="predict-result"></div>
+                    <div class="chart-container">
+                        <canvas id="prediction-chart"></canvas>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <h3>预测历史</h3>
+                    <div class="form-group">
+                        <label for="history-city">城市 (可选)</label>
+                        <input type="text" id="history-city" placeholder="输入城市名称">
+                        <label for="history-limit">显示条数</label>
+                        <input type="number" id="history-limit" value="10" min="1" max="100">
+                        <button id="show-history" class="btn btn-secondary">显示历史</button>
+                    </div>
+                    <div id="history-result"></div>
+                </div>
+            </section>
+
+            <section id="evaluation-section" class="section">
+                <h2>📉 预测误差评估</h2>
+                
+                <div class="card">
+                    <h3>评估预测结果</h3>
+                    <div class="form-group">
+                        <label for="eval-prediction-id">预测ID</label>
+                        <input type="text" id="eval-prediction-id" placeholder="输入预测ID" required>
+                        <button id="evaluate-btn" class="btn btn-primary">评估预测</button>
+                    </div>
+                    <div id="eval-result"></div>
+                </div>
+
+                <div class="card">
+                    <h3>评估趋势</h3>
+                    <div class="form-group">
+                        <label for="trend-city">城市</label>
+                        <input type="text" id="trend-city" placeholder="输入城市名称" required>
+                        <label for="trend-target">目标变量</label>
+                        <select id="trend-target">
+                            <option value="temperature">温度</option>
+                            <option value="precipitation">降水量</option>
+                        </select>
+                        <label for="trend-limit">显示条数</label>
+                        <input type="number" id="trend-limit" value="30" min="1" max="100">
+                        <button id="show-trend" class="btn btn-primary">显示趋势</button>
+                    </div>
+                    <div id="trend-result"></div>
+                </div>
+
+                <div class="card">
+                    <h3>评估摘要</h3>
+                    <div class="form-group">
+                        <label for="summary-city">城市 (可选)</label>
+                        <input type="text" id="summary-city" placeholder="输入城市名称">
+                        <label for="summary-target">目标变量 (可选)</label>
+                        <select id="summary-target">
+                            <option value="">全部</option>
+                            <option value="temperature">温度</option>
+                            <option value="precipitation">降水量</option>
+                        </select>
+                        <button id="show-summary" class="btn btn-secondary">获取摘要</button>
+                    </div>
+                    <div id="summary-result"></div>
+                </div>
+            </section>
+        </main>
+
+        <footer>
+            <p>&copy; 2024 基于大数据的天气数据预测系统</p>
+        </footer>
+    </div>
+
+    <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>
