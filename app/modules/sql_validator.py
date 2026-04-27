@@ -25,7 +25,8 @@ class SQLValidator:
     }
     
     ALLOWED_MODEL_TYPES = {
-        'random_forest', 'linear_regression', 'ridge', 'lasso', 'svr'
+        'random_forest', 'linear_regression', 'ridge', 'lasso', 'svr',
+        'sarima', 'xgboost', 'lstm', 'stacking_ensemble'
     }
     
     TABLE_NAME_PATTERN = re.compile(r'^[a-zA-Z_][a-zA-Z0-9_]*$')

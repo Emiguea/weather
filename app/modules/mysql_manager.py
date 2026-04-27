@@ -397,3 +397,5 @@ class MySQLManager:
         finally:
             if conn:
                 conn.close()
+            if conn:
+                conn.close()

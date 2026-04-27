@@ -1,11 +1,36 @@
 from flask import Blueprint, request, jsonify, current_app
 from app.modules.prediction_model import PredictionModel
+from app.modules.sarima_model import SARIMAModel
+from app.modules.xgboost_model import XGBoostModel
+from app.modules.stacking_ensemble import StackingEnsemble
 from app.modules.hive_manager import HiveManager
 from app.modules.mysql_manager import MySQLManager
 from app.modules.sql_validator import SQLValidator, ValidationError
 import json
 
+try:
+    from app.modules.lstm_model import LSTMModel
+    LSTM_AVAILABLE = True
+except ImportError:
+    LSTM_AVAILABLE = False
+
 prediction = Blueprint('prediction', __name__)
+
+def _get_model_by_type(model_type, config):
+    if model_type in ['random_forest', 'linear_regression', 'ridge', 'lasso', 'svr']:
+        return PredictionModel(config)
+    elif model_type == 'sarima':
+        return SARIMAModel(config)
+    elif model_type == 'xgboost':
+        return XGBoostModel(config)
+    elif model_type == 'lstm':
+        if not LSTM_AVAILABLE:
+            raise ImportError("TensorFlow is not installed. LSTM model is not available.")
+        return LSTMModel(config)
+    elif model_type == 'stacking_ensemble':
+        return StackingEnsemble(config)
+    else:
+        raise ValueError(f"Unknown model type: {model_type}")
 
 @prediction.route('/train', methods=['POST'])
 def train_model():
@@ -15,6 +40,7 @@ def train_model():
         city = data.get('city')
         model_type = data.get('model_type', 'random_forest')
         target = data.get('target', 'temperature')
+        n_splits = data.get('n_splits', 5)
         
         if not SQLValidator.validate_table_name(table_name):
             return jsonify({'error': f'Invalid table name: {table_name}'}), 400
@@ -38,21 +64,47 @@ def train_model():
         hive_manager = HiveManager(current_app.config)
         historical_data = hive_manager.get_training_data(table_name, city, target)
         
-        model = PredictionModel(current_app.config)
-        model.train(historical_data, target, model_type)
+        if historical_data.empty:
+            return jsonify({'error': 'No historical data found for training'}), 400
+        
+        model = _get_model_by_type(model_type, current_app.config)
+        
+        if model_type == 'stacking_ensemble':
+            training_result = model.train(historical_data, target, n_splits=n_splits)
+        elif model_type == 'lstm':
+            epochs = data.get('epochs', 100)
+            batch_size = data.get('batch_size', 32)
+            training_result = model.train(historical_data, target, epochs=epochs, batch_size=batch_size)
+        elif model_type == 'sarima':
+            auto_select = data.get('auto_select', True)
+            training_result = model.train(historical_data, target, auto_select=auto_select)
+        else:
+            training_result = model.train(historical_data, target, model_type)
         
         model_path = model.save_model(city, target)
         
-        return jsonify({
+        response_data = {
             'success': True,
             'message': 'Model trained successfully',
             'model_path': model_path,
             'model_type': model_type,
             'target': target,
             'city': city
-        })
+        }
+        
+        if model_type == 'stacking_ensemble':
+            response_data['training_result'] = {
+                'meta_metrics': training_result.get('meta_metrics'),
+                'weights': training_result.get('weights')
+            }
+        else:
+            response_data['metrics'] = training_result
+        
+        return jsonify(response_data)
     except ValidationError as e:
         return jsonify({'error': str(e)}), 400
+    except ImportError as e:
+        return jsonify({'error': str(e)}), 501
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -63,6 +115,7 @@ def predict():
         city = data.get('city')
         target = data.get('target', 'temperature')
         days = data.get('days', current_app.config.get('PREDICTION_DAYS', 7))
+        model_type = data.get('model_type', 'random_forest')
         
         if not city:
             return jsonify({'error': 'City is required'}), 400
@@ -78,7 +131,12 @@ def predict():
         if not SQLValidator.validate_days(days):
             return jsonify({'error': 'Invalid days. Must be between 1 and 365'}), 400
         
-        model = PredictionModel(current_app.config)
+        if not SQLValidator.validate_model_type(model_type):
+            return jsonify({
+                'error': f'Invalid model type: {model_type}. Allowed: {SQLValidator.ALLOWED_MODEL_TYPES}'
+            }), 400
+        
+        model = _get_model_by_type(model_type, current_app.config)
         model.load_model(city, target)
         
         predictions = model.predict(int(days))
@@ -86,16 +144,35 @@ def predict():
         mysql_manager = MySQLManager(current_app.config)
         prediction_id = mysql_manager.save_prediction(city, target, predictions)
         
-        return jsonify({
+        response_data = {
             'success': True,
             'prediction_id': prediction_id,
             'city': city,
             'target': target,
+            'model_type': model_type,
             'days': days,
             'predictions': predictions
-        })
+        }
+        
+        if model_type == 'stacking_ensemble':
+            base_predictions = []
+            for p in predictions:
+                base_predictions.append({
+                    'date': p.get('date'),
+                    'sarima_pred': p.get('sarima_pred'),
+                    'xgboost_pred': p.get('xgboost_pred'),
+                    'lstm_pred': p.get('lstm_pred')
+                })
+            response_data['base_model_predictions'] = base_predictions
+            
+            if hasattr(model, 'model_weights') and model.model_weights:
+                response_data['model_weights'] = model.model_weights
+        
+        return jsonify(response_data)
     except ValidationError as e:
         return jsonify({'error': str(e)}), 400
+    except ImportError as e:
+        return jsonify({'error': str(e)}), 501
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
