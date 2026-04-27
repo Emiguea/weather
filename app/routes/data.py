@@ -3,6 +3,7 @@ from flask import Blueprint, request, jsonify, current_app
 from werkzeug.utils import secure_filename
 from app.modules.hive_manager import HiveManager
 from app.modules.hadoop_manager import HadoopManager
+from app.modules.sql_validator import SQLValidator, ValidationError
 
 data = Blueprint('data', __name__)
 
@@ -20,6 +21,10 @@ def import_data():
     if file.filename == '':
         return jsonify({'error': 'No selected file'}), 400
     
+    table_name = request.form.get('table_name', 'weather_data')
+    if not SQLValidator.validate_table_name(table_name):
+        return jsonify({'error': f'Invalid table name: {table_name}. Must be alphanumeric with underscores'}), 400
+    
     if file and allowed_file(file.filename):
         filename = secure_filename(file.filename)
         upload_folder = current_app.config['UPLOAD_FOLDER']
@@ -35,9 +40,11 @@ def import_data():
             hive_manager = HiveManager(current_app.config)
             
             hdfs_path = f'/weather_data/{filename}'
+            if not SQLValidator.validate_hdfs_path(hdfs_path):
+                return jsonify({'error': 'Invalid HDFS path'}), 400
+            
             hadoop_manager.upload_file(local_path, hdfs_path)
             
-            table_name = request.form.get('table_name', 'weather_data')
             hive_manager.create_weather_table(table_name)
             hive_manager.load_data(hdfs_path, table_name)
             
@@ -48,6 +55,8 @@ def import_data():
                 'hdfs_path': hdfs_path,
                 'table_name': table_name
             })
+        except ValidationError as e:
+            return jsonify({'error': str(e)}), 400
         except Exception as e:
             return jsonify({'error': str(e)}), 500
     
@@ -68,8 +77,14 @@ def list_data():
 
 @data.route('/preview/<table_name>', methods=['GET'])
 def preview_data(table_name):
+    if not SQLValidator.validate_table_name(table_name):
+        return jsonify({'error': f'Invalid table name: {table_name}'}), 400
+    
+    limit = request.args.get('limit', 10, type=int)
+    if not SQLValidator.validate_limit(limit, min_val=1, max_val=1000):
+        return jsonify({'error': 'Invalid limit. Must be between 1 and 1000'}), 400
+    
     try:
-        limit = request.args.get('limit', 10, type=int)
         hive_manager = HiveManager(current_app.config)
         data = hive_manager.preview_table(table_name, limit)
         
@@ -77,11 +92,16 @@ def preview_data(table_name):
             'success': True,
             'data': data
         })
+    except ValidationError as e:
+        return jsonify({'error': str(e)}), 400
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
 @data.route('/stats/<table_name>', methods=['GET'])
 def get_statistics(table_name):
+    if not SQLValidator.validate_table_name(table_name):
+        return jsonify({'error': f'Invalid table name: {table_name}'}), 400
+    
     try:
         hive_manager = HiveManager(current_app.config)
         stats = hive_manager.get_table_statistics(table_name)
@@ -90,5 +110,7 @@ def get_statistics(table_name):
             'success': True,
             'statistics': stats
         })
+    except ValidationError as e:
+        return jsonify({'error': str(e)}), 400
     except Exception as e:
         return jsonify({'error': str(e)}), 500

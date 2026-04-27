@@ -1,6 +1,8 @@
 import json
 import uuid
 from datetime import datetime
+from app.modules.sql_validator import SQLValidator, ValidationError
+
 try:
     import pymysql
     from pymysql.cursors import DictCursor
@@ -9,6 +11,8 @@ except ImportError:
 
 
 class MySQLManager:
+    ALLOWED_DATABASES = {'weather_prediction'}
+    
     def __init__(self, config):
         self.config = config
         self.host = config.get('MYSQL_HOST', 'localhost')
@@ -17,6 +21,9 @@ class MySQLManager:
         self.password = config.get('MYSQL_PASSWORD', '')
         self.database = config.get('MYSQL_DATABASE', 'weather_prediction')
         self.connection = None
+        
+        if not SQLValidator.TABLE_NAME_PATTERN.match(self.database):
+            raise ValidationError(f"Invalid database name: {self.database}")
         
         if pymysql:
             self._init_database()
@@ -56,7 +63,11 @@ class MySQLManager:
         
         try:
             with conn.cursor() as cursor:
-                cursor.execute(f"CREATE DATABASE IF NOT EXISTS {self.database} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
+                cursor.execute(
+                    "CREATE DATABASE IF NOT EXISTS {} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci".format(
+                        self.database
+                    )
+                )
             conn.commit()
             
             conn.close()
@@ -121,6 +132,15 @@ class MySQLManager:
                 conn.close()
     
     def save_prediction(self, city, target, predictions, model_type=None):
+        if not SQLValidator.validate_city(city):
+            raise ValidationError(f"Invalid city: {city}")
+        
+        if not SQLValidator.validate_target(target):
+            raise ValidationError(f"Invalid target: {target}")
+        
+        if model_type and not SQLValidator.validate_model_type(model_type):
+            raise ValidationError(f"Invalid model type: {model_type}")
+        
         conn = self._get_connection()
         if conn is None:
             return str(uuid.uuid4())
@@ -147,6 +167,9 @@ class MySQLManager:
                 conn.close()
     
     def get_prediction_by_id(self, prediction_id):
+        if not SQLValidator.validate_uuid(prediction_id):
+            raise ValidationError(f"Invalid prediction ID: {prediction_id}")
+        
         conn = self._get_connection()
         if conn is None:
             return None
@@ -170,6 +193,12 @@ class MySQLManager:
                 conn.close()
     
     def get_prediction_history(self, city=None, limit=10):
+        if city and not SQLValidator.validate_city(city):
+            raise ValidationError(f"Invalid city: {city}")
+        
+        if not SQLValidator.validate_limit(limit, min_val=1, max_val=1000):
+            raise ValidationError(f"Invalid limit: {limit}")
+        
         conn = self._get_connection()
         if conn is None:
             return []
@@ -202,6 +231,15 @@ class MySQLManager:
                 conn.close()
     
     def save_evaluation(self, prediction_id, city, target, metrics):
+        if not SQLValidator.validate_uuid(prediction_id):
+            raise ValidationError(f"Invalid prediction ID: {prediction_id}")
+        
+        if not SQLValidator.validate_city(city):
+            raise ValidationError(f"Invalid city: {city}")
+        
+        if not SQLValidator.validate_target(target):
+            raise ValidationError(f"Invalid target: {target}")
+        
         conn = self._get_connection()
         if conn is None:
             return str(uuid.uuid4())
@@ -230,6 +268,15 @@ class MySQLManager:
                 conn.close()
     
     def get_evaluation_trend(self, city, target, limit=30):
+        if not SQLValidator.validate_city(city):
+            raise ValidationError(f"Invalid city: {city}")
+        
+        if not SQLValidator.validate_target(target):
+            raise ValidationError(f"Invalid target: {target}")
+        
+        if not SQLValidator.validate_limit(limit, min_val=1, max_val=1000):
+            raise ValidationError(f"Invalid limit: {limit}")
+        
         conn = self._get_connection()
         if conn is None:
             return []
@@ -266,6 +313,12 @@ class MySQLManager:
                 conn.close()
     
     def get_evaluation_summary(self, city=None, target=None):
+        if city and not SQLValidator.validate_city(city):
+            raise ValidationError(f"Invalid city: {city}")
+        
+        if target and not SQLValidator.validate_target(target):
+            raise ValidationError(f"Invalid target: {target}")
+        
         conn = self._get_connection()
         if conn is None:
             return {}
@@ -283,19 +336,21 @@ class MySQLManager:
             
             where_clause = " AND ".join(conditions) if conditions else "1=1"
             
+            query = f"""
+                SELECT 
+                    COUNT(*) as total_evaluations,
+                    AVG(mae) as avg_mae,
+                    AVG(mse) as avg_mse,
+                    AVG(rmse) as avg_rmse,
+                    AVG(r2_score) as avg_r2,
+                    MIN(rmse) as min_rmse,
+                    MAX(rmse) as max_rmse
+                FROM evaluations
+                WHERE {where_clause}
+            """
+            
             with conn.cursor() as cursor:
-                cursor.execute(f"""
-                    SELECT 
-                        COUNT(*) as total_evaluations,
-                        AVG(mae) as avg_mae,
-                        AVG(mse) as avg_mse,
-                        AVG(rmse) as avg_rmse,
-                        AVG(r2_score) as avg_r2,
-                        MIN(rmse) as min_rmse,
-                        MAX(rmse) as max_rmse
-                    FROM evaluations
-                    WHERE {where_clause}
-                """, params)
+                cursor.execute(query, params)
                 
                 result = cursor.fetchone()
                 return dict(result) if result else {}
@@ -307,6 +362,19 @@ class MySQLManager:
                 conn.close()
     
     def save_model_info(self, city, target, model_type, model_path, training_samples, mse, r2_score):
+        if not SQLValidator.validate_city(city):
+            raise ValidationError(f"Invalid city: {city}")
+        
+        if not SQLValidator.validate_target(target):
+            raise ValidationError(f"Invalid target: {target}")
+        
+        if not SQLValidator.validate_model_type(model_type):
+            raise ValidationError(f"Invalid model type: {model_type}")
+        
+        if training_samples is not None:
+            if not SQLValidator.validate_limit(training_samples, min_val=1, max_val=10000000):
+                raise ValidationError(f"Invalid training samples: {training_samples}")
+        
         conn = self._get_connection()
         if conn is None:
             return str(uuid.uuid4())

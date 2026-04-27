@@ -2,12 +2,16 @@ from flask import Blueprint, request, jsonify, current_app
 from app.modules.evaluation import EvaluationManager
 from app.modules.mysql_manager import MySQLManager
 from app.modules.hive_manager import HiveManager
+from app.modules.sql_validator import SQLValidator, ValidationError
 
 evaluation = Blueprint('evaluation', __name__)
 
 @evaluation.route('/metrics/<prediction_id>', methods=['GET'])
 def get_evaluation_metrics(prediction_id):
     try:
+        if not SQLValidator.validate_uuid(prediction_id):
+            return jsonify({'error': f'Invalid prediction ID: {prediction_id}'}), 400
+        
         mysql_manager = MySQLManager(current_app.config)
         prediction = mysql_manager.get_prediction_by_id(prediction_id)
         
@@ -32,6 +36,8 @@ def get_evaluation_metrics(prediction_id):
             'prediction_id': prediction_id,
             'metrics': metrics
         })
+    except ValidationError as e:
+        return jsonify({'error': str(e)}), 400
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -43,6 +49,10 @@ def compare_models():
         
         if len(prediction_ids) < 2:
             return jsonify({'error': 'At least two prediction IDs required'}), 400
+        
+        for pred_id in prediction_ids:
+            if not SQLValidator.validate_uuid(pred_id):
+                return jsonify({'error': f'Invalid prediction ID: {pred_id}'}), 400
         
         mysql_manager = MySQLManager(current_app.config)
         eval_manager = EvaluationManager()
@@ -62,6 +72,8 @@ def compare_models():
             'success': True,
             'comparisons': comparisons
         })
+    except ValidationError as e:
+        return jsonify({'error': str(e)}), 400
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -70,6 +82,17 @@ def get_evaluation_trend(city):
     try:
         target = request.args.get('target', 'temperature')
         limit = request.args.get('limit', 30, type=int)
+        
+        if not SQLValidator.validate_city(city):
+            return jsonify({'error': f'Invalid city: {city}'}), 400
+        
+        if not SQLValidator.validate_target(target):
+            return jsonify({
+                'error': f'Invalid target: {target}. Allowed: {SQLValidator.ALLOWED_TARGETS}'
+            }), 400
+        
+        if not SQLValidator.validate_limit(limit, min_val=1, max_val=1000):
+            return jsonify({'error': 'Invalid limit. Must be between 1 and 1000'}), 400
         
         mysql_manager = MySQLManager(current_app.config)
         evaluations = mysql_manager.get_evaluation_trend(city, target, limit)
@@ -80,6 +103,8 @@ def get_evaluation_trend(city):
             'target': target,
             'evaluations': evaluations
         })
+    except ValidationError as e:
+        return jsonify({'error': str(e)}), 400
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -89,6 +114,14 @@ def get_evaluation_summary():
         city = request.args.get('city')
         target = request.args.get('target')
         
+        if city and not SQLValidator.validate_city(city):
+            return jsonify({'error': f'Invalid city: {city}'}), 400
+        
+        if target and not SQLValidator.validate_target(target):
+            return jsonify({
+                'error': f'Invalid target: {target}. Allowed: {SQLValidator.ALLOWED_TARGETS}'
+            }), 400
+        
         mysql_manager = MySQLManager(current_app.config)
         summary = mysql_manager.get_evaluation_summary(city, target)
         
@@ -96,5 +129,7 @@ def get_evaluation_summary():
             'success': True,
             'summary': summary
         })
+    except ValidationError as e:
+        return jsonify({'error': str(e)}), 400
     except Exception as e:
         return jsonify({'error': str(e)}), 500

@@ -2,6 +2,7 @@ from flask import Blueprint, request, jsonify, current_app
 from app.modules.prediction_model import PredictionModel
 from app.modules.hive_manager import HiveManager
 from app.modules.mysql_manager import MySQLManager
+from app.modules.sql_validator import SQLValidator, ValidationError
 import json
 
 prediction = Blueprint('prediction', __name__)
@@ -14,6 +15,25 @@ def train_model():
         city = data.get('city')
         model_type = data.get('model_type', 'random_forest')
         target = data.get('target', 'temperature')
+        
+        if not SQLValidator.validate_table_name(table_name):
+            return jsonify({'error': f'Invalid table name: {table_name}'}), 400
+        
+        if not city:
+            return jsonify({'error': 'City is required'}), 400
+        
+        if not SQLValidator.validate_city(city):
+            return jsonify({'error': f'Invalid city: {city}'}), 400
+        
+        if not SQLValidator.validate_model_type(model_type):
+            return jsonify({
+                'error': f'Invalid model type: {model_type}. Allowed: {SQLValidator.ALLOWED_MODEL_TYPES}'
+            }), 400
+        
+        if not SQLValidator.validate_target(target):
+            return jsonify({
+                'error': f'Invalid target: {target}. Allowed: {SQLValidator.ALLOWED_TARGETS}'
+            }), 400
         
         hive_manager = HiveManager(current_app.config)
         historical_data = hive_manager.get_training_data(table_name, city, target)
@@ -31,6 +51,8 @@ def train_model():
             'target': target,
             'city': city
         })
+    except ValidationError as e:
+        return jsonify({'error': str(e)}), 400
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -40,12 +62,26 @@ def predict():
         data = request.get_json()
         city = data.get('city')
         target = data.get('target', 'temperature')
-        days = data.get('days', current_app.config['PREDICTION_DAYS'])
+        days = data.get('days', current_app.config.get('PREDICTION_DAYS', 7))
+        
+        if not city:
+            return jsonify({'error': 'City is required'}), 400
+        
+        if not SQLValidator.validate_city(city):
+            return jsonify({'error': f'Invalid city: {city}'}), 400
+        
+        if not SQLValidator.validate_target(target):
+            return jsonify({
+                'error': f'Invalid target: {target}. Allowed: {SQLValidator.ALLOWED_TARGETS}'
+            }), 400
+        
+        if not SQLValidator.validate_days(days):
+            return jsonify({'error': 'Invalid days. Must be between 1 and 365'}), 400
         
         model = PredictionModel(current_app.config)
         model.load_model(city, target)
         
-        predictions = model.predict(days)
+        predictions = model.predict(int(days))
         
         mysql_manager = MySQLManager(current_app.config)
         prediction_id = mysql_manager.save_prediction(city, target, predictions)
@@ -58,6 +94,8 @@ def predict():
             'days': days,
             'predictions': predictions
         })
+    except ValidationError as e:
+        return jsonify({'error': str(e)}), 400
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -80,6 +118,12 @@ def prediction_history():
         city = request.args.get('city')
         limit = request.args.get('limit', 10, type=int)
         
+        if city and not SQLValidator.validate_city(city):
+            return jsonify({'error': f'Invalid city: {city}'}), 400
+        
+        if not SQLValidator.validate_limit(limit, min_val=1, max_val=1000):
+            return jsonify({'error': 'Invalid limit. Must be between 1 and 1000'}), 400
+        
         mysql_manager = MySQLManager(current_app.config)
         history = mysql_manager.get_prediction_history(city, limit)
         
@@ -87,12 +131,17 @@ def prediction_history():
             'success': True,
             'history': history
         })
+    except ValidationError as e:
+        return jsonify({'error': str(e)}), 400
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
 @prediction.route('/<prediction_id>', methods=['GET'])
 def get_prediction(prediction_id):
     try:
+        if not SQLValidator.validate_uuid(prediction_id):
+            return jsonify({'error': f'Invalid prediction ID: {prediction_id}'}), 400
+        
         mysql_manager = MySQLManager(current_app.config)
         prediction = mysql_manager.get_prediction_by_id(prediction_id)
         
@@ -103,5 +152,7 @@ def get_prediction(prediction_id):
             })
         else:
             return jsonify({'error': 'Prediction not found'}), 404
+    except ValidationError as e:
+        return jsonify({'error': str(e)}), 400
     except Exception as e:
         return jsonify({'error': str(e)}), 500
